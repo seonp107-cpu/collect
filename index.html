@@ -58,6 +58,10 @@ button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible{
 .th svg{width:34px;height:34px;stroke:rgba(25,25,25,.5);stroke-width:1.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .src{position:absolute;top:8px;left:8px;font:800 10px var(--disp);letter-spacing:.4px;padding:3px 7px;border-radius:10px;background:rgba(255,255,255,.9);color:var(--ink);z-index:1}
 .card b{font-weight:400;font-size:15px;line-height:1.25;padding:0 2px}
+.pr{font:800 14px var(--disp);padding:0 2px}
+.found .fp{width:92px;height:92px;border-radius:12px;flex:none;object-fit:cover;display:grid;place-items:center;text-align:center;font-size:14px;line-height:1.3;color:var(--soft)}
+.found button.fp{border:1.5px dashed #bdb6ad}.found .fp.ld{background:var(--chip)}.found .fp i{display:block;width:18px;height:18px;margin:0 auto 5px;border:1.5px solid #c9c3bb;border-top-color:var(--ink);border-radius:50%;animation:spin 1s linear infinite}
+.found .pr{font-size:17px;padding:0}.found .u{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card span.m{font-size:12px;color:var(--soft);padding:0 2px;margin-top:-2px}
 .empty{grid-column:1/-1;text-align:center;color:var(--soft);padding:60px 20px;font-size:16px;line-height:1.6}
 .fab{position:absolute;right:20px;bottom:calc(28px + env(safe-area-inset-bottom));width:60px;height:60px;border-radius:30px;background:var(--ink);display:grid;place-items:center;box-shadow:0 6px 18px rgba(0,0,0,.18);z-index:5}
@@ -218,29 +222,59 @@ function parseShare(txt){
 /* ---------- link thumbnail ---------- */
 async function getJSON(u,ms){const c=new AbortController(),h=setTimeout(()=>c.abort(),ms);try{const r=await fetch(u,{signal:c.signal});if(!r.ok)throw 0;return await r.json()}finally{clearTimeout(h)}}
 async function getImg(u,ms){const c=new AbortController(),h=setTimeout(()=>c.abort(),ms);try{const r=await fetch(u,{signal:c.signal});if(!r.ok)throw 0;const b=await r.blob();if(!/^image\//.test(b.type)||b.size<1500)throw 0;return b}finally{clearTimeout(h)}}
-async function linkImage(url){
-  const j=await getJSON('https://api.microlink.io/?url='+encodeURIComponent(url),15000);
-  const d=(j&&j.data)||{},img=d.image&&d.image.url;
-  if(!img)return {title:d.title||''};
-  let b=null;
-  try{b=await getImg(img,10000)}catch(e){}
-  if(!b){try{b=await getImg('https://images.weserv.nl/?url='+encodeURIComponent(img)+'&w=1600&output=jpg',12000)}catch(e){}}
-  return {blob:b,title:d.title||''};
+/* Reads a page's photo, name and price. Jina Reader first (sends back only the tags we ask for),
+   then microlink, whose free plan allows just a few links a day. */
+const TAGS='meta[property], meta[name], meta[itemprop], title, script[type="application/ld+json"], #pdp_product_price, #span_product_price_sale';
+const num=v=>{const m=String(v??'').replace(/,/g,'').match(/\d+(\.\d+)?/);return m?+m[0]:0};
+const BLOCKED=/log ?in|로그인|attention required|access denied|just a moment|robot|captcha|시스템 ?오류|에러 ?페이지|에러페이지|잠시만 기다/i;
+function cleanTitle(s){s=(s||'').replace(/\s+/g,' ').trim();if(BLOCKED.test(s))return '';
+  const c=s.replace(/^(\[[^\]]*\]\s*)+/,'').split(' | ')[0].replace(/\s*:\s*네이버.*$/,'').replace(/\s+-\s+(모든 취향 곁에, 29CM|예스24)$/,'').trim();return (c||s).slice(0,60)}
+function fmtPrice(n,cur){if(!n)return '';cur=(cur||'KRW').toUpperCase();const s=n.toLocaleString('en-US');return cur==='KRW'?s+'원':cur==='USD'?'$'+s:cur==='JPY'?'¥'+s:s+' '+cur}
+const tidyPrice=s=>{s=(s||'').trim();return /^[\d,]+$/.test(s)?fmtPrice(num(s)):s};
+function readTags(html,url){
+  const doc=new DOMParser().parseFromString(html,'text/html');
+  const meta=(...ns)=>{for(const n of ns){const el=doc.querySelector(`meta[property="${n}"],meta[name="${n}"],meta[itemprop="${n}"]`),v=el&&(el.getAttribute('content')||'').trim();if(v)return v}return ''};
+  let prod=null;const walk=o=>{if(!o||typeof o!=='object'||prod)return;if(Array.isArray(o)){o.forEach(walk);return}if(o.offers&&o.name){prod=o;return}if(o['@graph'])walk(o['@graph'])};
+  doc.querySelectorAll('script[type="application/ld+json"]').forEach(s=>{try{walk(JSON.parse(s.textContent.replace(/[\u0000-\u001f]+/g,' ')))}catch(e){}});
+  const of=prod?[].concat(prod.offers)[0]||{}:{},spec=[].concat(of.priceSpecification||{})[0]||{};
+  const list=[meta('product:sale_price:amount'),meta('product:price:amount','og:price:amount','og:price','price'),of.price||of.lowPrice||spec.price].map(num).filter(Boolean);
+  let price=list.length?Math.min(...list):0;
+  /* the price shown on screen is lower than the tagged one while a sale is on */
+  doc.querySelectorAll('#pdp_product_price,#span_product_price_sale').forEach(el=>{const n=num(el.textContent);if(n&&(!price||(n<price&&n>price*.1)))price=n});
+  let pi=prod&&[].concat(prod.image||[])[0];if(pi&&typeof pi==='object')pi=pi.contentUrl||pi.url;
+  const imgs=[...new Set([meta('og:image','og:image:url','twitter:image'),pi].filter(Boolean).map(u=>{try{return new URL(u,url).href}catch(e){return ''}}).filter(u=>/^https?:/.test(u)))];
+  const raw=meta('og:title')||(doc.querySelector('title')||{}).textContent||'';
+  return {title:cleanTitle((prod&&prod.name)||raw),price:fmtPrice(price,meta('product:price:currency','og:price:currency')||of.priceCurrency||spec.priceCurrency),imgs:BLOCKED.test(raw)&&!prod?[]:imgs};
+}
+async function jina(url){const c=new AbortController(),h=setTimeout(()=>c.abort(),30000);
+  try{const r=await fetch('https://r.jina.ai/'+url,{signal:c.signal,headers:{Accept:'application/json','X-Return-Format':'html','X-Target-Selector':TAGS}});if(!r.ok)throw 0;const j=await r.json();return readTags((j.data&&j.data.html)||'',url)}finally{clearTimeout(h)}}
+async function loadImg(imgs){for(const u of imgs){
+    try{return await getImg(u,8000)}catch(e){}
+    try{return await getImg('https://images.weserv.nl/?url='+encodeURIComponent(u)+'&w=1600&output=jpg',12000)}catch(e){}}
+  return null}
+async function linkInfo(url,wantImg){
+  let o={title:'',price:'',imgs:[]},blob=null;
+  try{o=await jina(url)}catch(e){}
+  if(wantImg)blob=await loadImg(o.imgs);
+  if((wantImg&&!blob)||!o.title){try{const j=await getJSON('https://api.microlink.io/?url='+encodeURIComponent(url),15000),m=(j&&j.data)||{};
+    if(!o.title)o.title=cleanTitle(m.title);if(wantImg&&!blob&&m.image&&m.image.url&&!BLOCKED.test(m.title||''))blob=await loadImg([m.image.url])}catch(e){}}
+  return {blob,title:o.title,price:o.price};
 }
 async function fetchThumb(fm){
-  if(!fm||!fm.url||fm.th==='loading')return;const url=fm.url;
+  if(!fm||!fm.url||fm.th==='loading')return;const url=fm.url,wantImg=!fm.lp&&(!fm.photos.some(x=>urls[x])||fm.ask);
   fm.th='loading';if(form===fm){readForm();drawForm()}
-  let id=null,title='';
-  try{const r=await linkImage(url);title=r.title;if(r.blob)id=await addPhoto(r.blob)}catch(e){}
+  let id=null,r={title:'',price:''};
+  try{r=await linkInfo(url,wantImg);if(r.blob)id=await addPhoto(r.blob)}catch(e){}
   if(fm.url!==url){if(id)delPhoto(id);return}
-  fm.th=id?null:'fail';
+  fm.th=id||!wantImg?null:'fail';
   if(form===fm){readForm();if(id){fm.photos.unshift(id);fm.lp=id}
-    if(title&&!fm.title.trim())fm.title=title.replace(/\s+/g,' ').trim().slice(0,60);
-    drawForm();if(id)toast('링크에서 사진을 가져왔어요');return}
+    if(r.title&&!fm.title.trim())fm.title=r.title;if(r.price&&!fm.price.trim())fm.price=r.price;
+    fm.got=!!(id||r.title||r.price);drawForm();if(fm.got)toast('링크에서 가져왔어요');return}
   const it=db.items.find(i=>i.id===fm.id);
-  if(it&&id){it.photos=[id,...(it.photos||[]).filter(p=>p!==id)];save();render()}else if(id)delPhoto(id);
+  if(!it){if(id)delPhoto(id);return}
+  if(id)it.photos=[id,...(it.photos||[]).filter(p=>p!==id)];if(r.title&&!it.title)it.title=r.title;if(r.price&&!it.price)it.price=r.price;
+  save();render();
 }
-
 /* ---------- state ---------- */
 let view='home',curCat='all',showDone=false,detId=null,q='',searching=false;
 try{const v=JSON.parse(localStorage.getItem(KEY+'.ui')||'{}');if(v.cat&&(v.cat==='all'||db.cats.some(c=>c.id===v.cat)))curCat=v.cat;showDone=!!v.done}catch(e){}
@@ -274,7 +308,7 @@ function renderHome(){
     ${searching?`<label class="search"><svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="#77716a" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="m12.2 12.2 3.8 3.8"/></svg><input id="q" placeholder="이름, 지역, 태그로 찾기" value="${esc(q)}" aria-label="검색어"></label>`:''}
     <div class="chips">${chips.map(([id,nm])=>`<button class="chip" data-cat="${id}" aria-pressed="${curCat===id}">${esc(nm)}</button>`).join('')}<button class="chip" data-a="cats" aria-label="카테고리 편집">+</button></div>
     <div class="seg" role="group" aria-label="보기"><button data-done="0" aria-pressed="${!showDone}">모으는 중 ${open.length}</button><button data-done="1" aria-pressed="${showDone}">완료 ${done.length}</button></div>
-    <div class="grid">${list.length?cols.map(c=>`<div class="col">${c.map(([i,r])=>`<button class="card" data-open="${i.id}">${thumbHTML(i,r)}<b>${esc(i.title||'제목 없음')}</b><span class="m">${esc(meta(i))}</span></button>`).join('')}</div>`).join('')
+    <div class="grid">${list.length?cols.map(c=>`<div class="col">${c.map(([i,r])=>`<button class="card" data-open="${i.id}">${thumbHTML(i,r)}<b>${esc(i.title||'제목 없음')}</b>${i.price?`<span class="pr">${esc(i.price)}</span>`:''}<span class="m">${esc(meta(i))}</span></button>`).join('')}</div>`).join('')
       :`<div class="empty">${qq?'찾는 게 없어요':showDone?'아직 완료한 게 없어요':'링크를 복사하고 + 를 눌러<br>첫 번째를 모아 보세요'}</div>`}</div>`;
   if(searching){const el=$('#q');el.addEventListener('input',()=>{q=el.value;const p=el.selectionStart;renderHome();const n2=$('#q');n2.focus();n2.setSelectionRange(p,p)})}
 }
@@ -289,7 +323,7 @@ async function renderDetail(){
     ${ps.length>1?`<div class="dots">${ps.map((_,k)=>`<i style="${k?'':'width:18px;background:#191919'}"></i>`).join('')}</div>`:''}
     <div class="body">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
-        <div><div class="note" style="font-size:14px">${esc(meta(i))}</div><div style="font-size:30px;line-height:1.15;margin-top:4px">${esc(i.title||'제목 없음')}</div></div>
+        <div><div class="note" style="font-size:14px">${esc(meta(i))}</div><div style="font-size:30px;line-height:1.15;margin-top:4px">${esc(i.title||'제목 없음')}</div>${i.price?`<div class="pr" style="font-size:20px;padding:0;margin-top:6px">${esc(i.price)}</div>`:''}</div>
         <button class="donebtn" data-a="toggleDone" aria-pressed="${!!i.done}"><svg viewBox="0 0 14 14"><path d="m2.5 7.5 3 3 6-7"/></svg>완료</button>
       </div>
       ${(i.tags||[]).length?`<div class="tags">${i.tags.map(t=>`<span>#${esc(t)}</span>`).join('')}</div>`:''}
@@ -339,37 +373,37 @@ function render(){
 /* ---------- add / edit sheet ---------- */
 let form=null;
 function openForm(item){
-  form=item?{...item,tags:(item.tags||[]).join(', '),photos:[...(item.photos||[])],edit:true}
-    :{id:uid(),url:'',src:'cap',title:'',addr:'',area:'',tags:'',memo:'',photos:[],cat:curCat!=='all'&&curCat!=='none'?curCat:(db.cats[0]||{}).id,created:Date.now(),done:false};
+  form=item?{...item,price:item.price||'',tags:(item.tags||[]).join(', '),photos:[...(item.photos||[])],edit:true}
+    :{id:uid(),url:'',src:'cap',title:'',price:'',addr:'',area:'',tags:'',memo:'',photos:[],cat:curCat!=='all'&&curCat!=='none'?curCat:(db.cats[0]||{}).id,created:Date.now(),done:false};
   $('#shT').textContent=item?'EDIT':'NEW';drawForm();$('#ov').hidden=false;
   if(!item)tryClipboard();
 }
 async function tryClipboard(){try{if(!navigator.clipboard||!navigator.clipboard.readText)return;const t=await navigator.clipboard.readText();applyPaste(t,true)}catch(e){}}
 function applyPaste(t,auto){if(!form)return;const p=parseShare(t);if(!p){if(!auto)toast('링크를 찾지 못했어요');return}
   if(db.items.some(i=>i.url&&i.url===p.url)&&!form.edit)toast('이미 모은 링크예요');
-  form.url=p.url;form.src=p.src;if(p.title&&!form.title)form.title=p.title;if(p.addr)form.addr=p.addr;if(p.area&&!form.area)form.area=p.area;if(p.cat&&!form.edit)form.cat=p.cat;form.found=true;form.th=null;drawForm();
-  if(!form.edit&&!form.photos.some(x=>urls[x]))fetchThumb(form)}
-function readForm(){if(!form||$('#ov').hidden)return;const v=id=>{const el=$('#'+id);return el?el.value:''};form.title=v('fTitle');form.area=v('fArea');form.tags=v('fTags');form.memo=v('fMemo');form.addr=v('fAddr')}
+  form.url=p.url;form.src=p.src;if(p.title&&!form.title)form.title=p.title;if(p.addr)form.addr=p.addr;if(p.area&&!form.area)form.area=p.area;if(p.cat&&!form.edit)form.cat=p.cat;form.found=true;form.th=null;form.got=false;form.ask=false;drawForm();
+  if(!form.edit)fetchThumb(form)}
+function readForm(){if(!form||$('#ov').hidden)return;const v=id=>{const el=$('#'+id);return el?el.value:''};form.title=v('fTitle');form.price=v('fPrice');form.area=v('fArea');form.tags=v('fTags');form.memo=v('fMemo');form.addr=v('fAddr')}
 function drawForm(){
-  const f=form,s=SRC[f.url?f.src:'cap'];
+  const f=form,s=SRC[f.url?f.src:'cap'],pic=f.photos.find(p=>urls[p]);
   $('#shB').innerHTML=`
-    ${f.url?`<div class="found"><div class="ic" style="background:${s[2]}">${s[0]}</div><div><small>${f.found&&!f.edit?'클립보드에서 찾았어요':'저장된 링크'}</small><strong>${esc(f.title||'제목을 적어 주세요')}</strong>${f.addr?`<em>${esc(f.addr)}</em>`:''}<em style="color:var(--soft)">${esc(f.url)}</em></div></div>`
+    ${f.url?`<div class="found">${f.th==='loading'?'<div class="fp ld" role="status"><div style="display:block"><i></i>가져오는<br>중</div></div>':pic?`<img class="fp" src="${urls[pic].u}" alt="">`:f.th==='fail'?'<button class="fp" data-a="addPhoto">+ 캡처<br>넣기</button>':`<div class="ic" style="background:${s[2]}">${s[0]}</div>`}<div style="flex:1"><small>${f.th==='loading'?'링크를 읽고 있어요':f.th==='fail'?'사진을 못 가져왔어요. 캡처를 넣고 빈칸만 적어 주세요':f.got?'링크에서 가져왔어요':f.edit?'저장된 링크':'링크를 찾았어요'}</small><strong>${esc(f.title||(f.th==='loading'?'잠시만요':'제목을 적어 주세요'))}</strong>${f.price?`<span class="pr">${esc(f.price)}</span>`:''}${f.addr?`<em>${esc(f.addr)}</em>`:''}<em class="u" style="color:var(--soft)">${esc(f.url)}</em></div></div>`
       :`<div class="fl">링크 붙여넣기<textarea id="fPaste" placeholder="네이버 지도·인스타·핀터레스트 링크를 붙여 넣어요. 캡처만 모을 땐 비워 두세요" aria-label="링크 붙여넣기"></textarea></div>`}
     ${f.url?`<button class="pastebtn" data-a="clearLink">링크 빼기</button>`:''}
     <label class="fl">이름<input id="fTitle" value="${esc(f.title)}" placeholder="예: 카페 온도" maxlength="60"></label>
+    <label class="fl">가격<input id="fPrice" value="${esc(f.price)}" placeholder="선택" maxlength="24" autocomplete="off"></label>
     <div class="fl">카테고리<div class="catpick">${db.cats.map(c=>`<button class="chip" data-fcat="${c.id}" aria-pressed="${f.cat===c.id}">${esc(c.name)}</button>`).join('')}</div></div>
     <div class="two"><label class="fl">지역<input id="fArea" value="${esc(f.area)}" placeholder="성수" maxlength="20"></label><label class="fl">태그<input id="fTags" value="${esc(f.tags)}" placeholder="디저트, 작업하기"></label></div>
     ${f.src==='naver'||f.addr?`<label class="fl">주소<input id="fAddr" value="${esc(f.addr)}"></label>`:''}
     <label class="fl">메모<textarea id="fMemo" placeholder="창가 자리, 주말엔 웨이팅">${esc(f.memo)}</textarea></label>
     <div class="fl">대표 사진 · 캡처나 앨범 사진<div class="ph">${f.th==='loading'?`<div class="ld" role="status"><div><i></i>사진<br>가져오는 중</div></div>`:''}${f.photos.filter(p=>urls[p]).map(p=>`<div class="p"><img src="${urls[p].u}" alt="">${p===f.lp?'<span class="lk">링크</span>':''}<button class="x" data-rmp="${p}" aria-label="사진 빼기">×</button></div>`).join('')}<button class="addp" data-a="addPhoto">+ 사진<br>추가</button></div>
-      ${f.th==='fail'?`<div class="thn">링크에서 사진을 못 가져왔어요. 캡처를 넣어 주세요.</div>`:''}
-      ${f.url&&f.th!=='loading'&&!f.lp?`<button class="rt" data-a="thumb">↻ ${f.th==='fail'?'다시 가져오기':'링크에서 사진 가져오기'}</button>`:''}</div>
+      ${f.url&&f.th!=='loading'&&!f.lp?`<button class="rt" data-a="thumb">↻ ${f.th==='fail'?'다시 가져오기':'링크에서 가져오기'}</button>`:''}</div>
     <button class="blk" data-a="saveForm">${f.edit?'저장':'모으기'}</button>`;
   const pa=$('#fPaste');if(pa)pa.addEventListener('input',()=>{readForm();const p=parseShare(pa.value);if(p)applyPaste(pa.value)});
 }
 function saveForm(){if(pending){toast('사진을 넣는 중이에요. 잠시만요');return}readForm();const f=form;
   if(!f.title.trim()&&!f.url&&!f.photos.length){toast('링크나 사진을 넣어 주세요');return}
-  const it={id:f.id,url:f.url,src:f.url?f.src:'cap',title:f.title.trim(),addr:(f.addr||'').trim(),area:f.area.trim(),tags:f.tags.split(/[,#]/).map(s=>s.trim()).filter(Boolean),memo:f.memo.trim(),photos:f.photos,cat:f.cat,created:f.created,done:!!f.done,doneAt:f.doneAt||null,snooze:f.snooze||null};
+  const it={id:f.id,url:f.url,src:f.url?f.src:'cap',title:f.title.trim(),price:tidyPrice(f.price),addr:(f.addr||'').trim(),area:f.area.trim(),tags:f.tags.split(/[,#]/).map(s=>s.trim()).filter(Boolean),memo:f.memo.trim(),photos:f.photos,cat:f.cat,created:f.created,done:!!f.done,doneAt:f.doneAt||null,snooze:f.snooze||null};
   const k=db.items.findIndex(i=>i.id===it.id);
   if(k>=0){(db.items[k].photos||[]).filter(p=>!it.photos.includes(p)).forEach(delPhoto);db.items[k]=it}else db.items.push(it);
   save();const wasEdit=f.edit;form=null;$('#ov').hidden=true;toast(wasEdit?'저장했어요':'모았어요');
@@ -416,7 +450,7 @@ document.addEventListener('click',e=>{
   else if(a==='search'){searching=!searching;if(!searching)q='';renderHome();if(searching)$('#q').focus()}
   else if(a==='addPhoto'){readForm();$('#fileIn').value='';$('#fileIn').click()}
   else if(a==='clearLink'){readForm();form.url='';form.src='cap';form.found=false;form.th=null;drawForm()}
-  else if(a==='thumb'){readForm();fetchThumb(form)}
+  else if(a==='thumb'){readForm();form.ask=true;fetchThumb(form)}
   else if(a==='saveForm')saveForm();
   else if(a==='toggleDone'){const i=db.items.find(x=>x.id===detId);i.done=!i.done;i.doneAt=i.done?Date.now():null;save();renderDetail();toast(i.done?'완료로 옮겼어요':'모으는 중으로 돌려놨어요')}
   else if(a==='edit'){openForm(db.items.find(x=>x.id===detId))}
